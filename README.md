@@ -143,7 +143,7 @@ The console is a local web page. Every member runs it on their own machine:
 python ui/server.py          # opens http://127.0.0.1:8765
 ```
 
-Pick your member at the top right; the left column lists your demo steps and ticks them off.
+Pick your member at the top right: it sets the default pipeline on every tab.
 
 | Tab | What it shows |
 |---|---|

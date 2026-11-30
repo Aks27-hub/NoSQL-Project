@@ -61,78 +61,9 @@ const S = {
   tab: "setup",
 };
 
-// ====================================================================== demo guides
-const GUIDES = {
-  1: { pipeline: "mapreduce", role: "MapReduce pipeline and the reporting module.", steps: [
-    { id: "setup", tab: "setup", auto: "setup-ok:mapreduce", text: "Setup: Java, Hadoop and PostgreSQL are found on this machine." },
-    { id: "check", tab: "check", auto: "check-ok:mapreduce", text: "Correctness: run the 51 test lines through MapReduce. Expect IDENTICAL." },
-    { id: "run", tab: "run", auto: "run-ok:mapreduce", text: "Run MapReduce on the full dataset at the team's batch size. Point out batch IDs from 1, the per-batch counts, then the final Q1–Q3 jobs." },
-    { id: "results", tab: "results", auto: "results:mapreduce", tag: "Reporting", text: "Reporting module: runtime, number of batches, average batch size, then Q1, Q2, Q3 — each result carries pipeline, run id, batch id and time." },
-    { id: "terminal", tag: "Reporting", text: "The same report from the terminal:", code: "python report.py --pipeline mapreduce" },
-    { id: "compare", tab: "compare", auto: "compare", text: "Compare: MapReduce against the other pipelines — identical results, different runtimes." },
-  ] },
-  2: { pipeline: "pig", role: "Apache Pig pipeline, orchestrator and batching.", steps: [
-    { id: "setup", tab: "setup", auto: "setup-ok:pig", text: "Setup: Java, Pig and PostgreSQL are found on this machine." },
-    { id: "check", tab: "check", auto: "check-ok:pig", text: "Correctness: run the 51 test lines through Pig. Expect IDENTICAL." },
-    { id: "run", tab: "run", auto: "run-ok:pig", tag: "Orchestrator", text: "Run Pig on the full dataset. Explain: raw file read as-is, cut into batches from ID 1, timer from first read until the results are committed." },
-    { id: "batch2", tab: "run", auto: "run-2bs:pig", tag: "Batching", text: "Run Pig again with a different batch size." },
-    { id: "pair", tab: "compare", auto: "pair-batching", tag: "Batching", text: "Compare → Two runs: pick both Pig runs. Same results at both batch sizes, different runtime." },
-    { id: "results", tab: "results", auto: "results:pig", text: "Results: walk through the Pig run's report." },
-  ] },
-  3: { pipeline: "hive", role: "Apache Hive pipeline, database schema and loader.", steps: [
-    { id: "setup", tab: "setup", auto: "setup-ok:hive", text: "Setup: the nasa-hive container (or beeline) and PostgreSQL are found." },
-    { id: "check", tab: "check", auto: "check-ok:hive", text: "Correctness: run the 51 test lines through Hive. Expect IDENTICAL." },
-    { id: "run", tab: "run", auto: "run-ok:hive", text: "Run Hive on the full dataset at the team's batch size." },
-    { id: "database", tab: "database", auto: "database", tag: "Database", text: "Database: the tables, keys and CHECK constraints; what the loader refuses (gaps in batch IDs, totals that do not add up)." },
-    { id: "results", tab: "results", auto: "results:hive", tag: "Loader", text: "Results: every row of Q1–Q3 stored with pipeline, run id, batch id and time by the one shared loader." },
-  ] },
-  4: { pipeline: "mongodb", role: "MongoDB pipeline, parsing rules and cross-pipeline equivalence.", steps: [
-    { id: "setup", tab: "setup", auto: "setup-ok:mongodb", text: "Setup: MongoDB server, pymongo and PostgreSQL are found." },
-    { id: "check", tab: "check", auto: "check-ok:mongodb", text: "Correctness: run the 51 test lines through MongoDB. Expect IDENTICAL." },
-    { id: "check4", tab: "check", auto: "check-ok-all", tag: "Equivalence", text: "Tick all four pipelines and run the check again: every engine follows the same rules." },
-    { id: "run", tab: "run", auto: "run-ok:mongodb", text: "Run MongoDB on the full dataset at the team's batch size." },
-    { id: "verify", tab: "results", auto: "verify-ok", tag: "Equivalence", text: "On the MongoDB run, use “Check against reference”: identical to tools/reference.py." },
-    { id: "compare", tab: "compare", auto: "compare-all", tag: "Equivalence", text: "Compare: latest run of all four pipelines — Q1, Q2, Q3 identical; runtimes side by side for the report." },
-  ] },
-};
-const guide = () => GUIDES[S.member];
-const guideKey = () => `guide-done-${S.member}`;
-function doneSet() { return new Set(store(guideKey()) || []); }
-
-function renderGuide() {
-  const g = guide();
-  $("#guide-role").textContent = g.role;
-  const done = doneSet();
-  const ol = $("#guide-steps");
-  ol.replaceChildren(...g.steps.map((s) => {
-    const li = el("li", { class: `${done.has(s.id) ? "done" : ""} ${s.tag ? "extra" : ""}` },
-      s.tag ? el("span", { class: "tag" }, s.tag) : null,
-      el("span", { class: "step-text" }, s.text, s.code ? [" ", el("code", {}, s.code)] : null),
-      s.tab ? el("div", {}, el("a", { class: "step-go", href: `#${s.tab}` }, `Open ${s.tab} →`)) : null);
-    li.title = "Click the number to tick or untick";
-    li.addEventListener("click", (e) => {
-      if (e.target.closest("a")) return;
-      const rect = li.getBoundingClientRect();
-      if (e.clientX - rect.left > 26) return;  // only the number circle toggles
-      const d = doneSet();
-      d.has(s.id) ? d.delete(s.id) : d.add(s.id);
-      store(guideKey(), [...d]);
-      renderGuide();
-    });
-    return li;
-  }));
-}
-function emit(event) {
-  for (const [member, g] of Object.entries(GUIDES)) {
-    const hit = g.steps.filter((s) => s.auto === event);
-    if (!hit.length) continue;
-    const key = `guide-done-${member}`;
-    const d = new Set(store(key) || []);
-    hit.forEach((s) => d.add(s.id));
-    store(key, [...d]);
-  }
-  renderGuide();
-}
+// ====================================================================== presenter -> default pipeline
+const MEMBER_PIPELINE = { 1: "mapreduce", 2: "pig", 3: "hive", 4: "mongodb" };
+const myPipeline = () => MEMBER_PIPELINE[S.member] || "mapreduce";
 
 // ====================================================================== tabs
 function showTab(name) {
@@ -152,7 +83,6 @@ async function loadEnv(force = false) {
   try { S.env = await api("/api/env"); renderEnv(); renderRunForm(); }
   catch (e) { body.replaceChildren(notice(`Could not check the environment: ${e.message}`)); }
 }
-const envOk = (p) => S.env && S.env.shared.every((i) => i.ok) && S.env.pipelines[p].every((i) => i.ok);
 function envTable(items) {
   return el("table", {}, el("tbody", {}, items.map((i) => el("tr", {},
     el("td", { style: "width:62px" }, el("span", { class: `mark ${i.ok ? "ok" : "bad"}` }, i.ok ? "FOUND" : "MISSING")),
@@ -161,7 +91,7 @@ function envTable(items) {
     el("td", { class: "hint" }, i.hint || "")))));
 }
 function renderEnv() {
-  const mine = guide().pipeline;
+  const mine = myPipeline();
   const group = (title, items, ok) => el("div", { class: "env-group" },
     el("h3", {}, el("span", { class: `mark ${ok ? "ok" : "bad"}` }, ok ? "READY" : "NOT READY"), title), envTable(items));
   const others = S.env ? Object.keys(S.env.pipelines).filter((p) => p !== mine) : [];
@@ -170,7 +100,6 @@ function renderEnv() {
     group(`Your pipeline: ${PIPE_LABEL[mine]}`, S.env.pipelines[mine], S.env.pipelines[mine].every((i) => i.ok)),
     el("details", { class: "others" }, el("summary", {}, "Other pipelines on this machine"),
       others.map((p) => group(PIPE_LABEL[p], S.env.pipelines[p], S.env.pipelines[p].every((i) => i.ok)))));
-  for (const p of Object.keys(S.env.pipelines)) if (envOk(p)) emit(`setup-ok:${p}`);
 }
 
 // ====================================================================== jobs (shared)
@@ -237,11 +166,11 @@ function renderCheckForm() {
   const box = $("#check-pipelines");
   if (!box.childElementCount) {
     box.replaceChildren(...["mapreduce", "pig", "hive", "mongodb"].map((p) =>
-      el("label", {}, el("input", { type: "checkbox", value: p, checked: p === guide().pipeline }), swatch(p), PIPE_LABEL[p])));
+      el("label", {}, el("input", { type: "checkbox", value: p, checked: p === myPipeline() }), swatch(p), PIPE_LABEL[p])));
   }
 }
 function syncCheckDefault() {
-  $$("#check-pipelines input").forEach((i) => (i.checked = i.value === guide().pipeline));
+  $$("#check-pipelines input").forEach((i) => (i.checked = i.value === myPipeline()));
 }
 $("#check-form").addEventListener("submit", (e) => {
   e.preventDefault();
@@ -278,10 +207,8 @@ S.handlers.check = {
       const ok = r.verdict === "IDENTICAL";
       this.set(p, r.verdict === "RUN FAILED" ? "run failed" : r.verdict, ok ? "ok" : "bad",
         r.records !== null && r.records !== undefined ? `${r.records} lines · ${r.parsed} parsed · ${r.malformed} malformed` : "see command output");
-      if (ok) emit(`check-ok:${p}`);
     }
     const all = ["mapreduce", "pig", "hive", "mongodb"];
-    if (all.every((p) => checks[p] && checks[p].verdict === "IDENTICAL")) emit("check-ok-all");
     if (job.state === "failed") $("#check-verdicts").prepend(notice(job.result.error || "The check failed; see the command output."));
     if (job.state === "failed" || Object.values(checks).some((r) => r.verdict !== "IDENTICAL")) $("#check-log-wrap").open = true;
   },
@@ -291,7 +218,7 @@ S.handlers.check = {
 function optionLines() { return $("#run-opts").value.split("\n").map((s) => s.trim()).filter(Boolean); }
 function renderRunForm() {
   const box = $("#run-pipelines");
-  const current = (box.querySelector("input:checked") || {}).value || guide().pipeline;
+  const current = (box.querySelector("input:checked") || {}).value || myPipeline();
   box.replaceChildren(...["mapreduce", "pig", "hive", "mongodb"].map((p) => {
     let state = "checking…", cls = "";
     if (S.env) {
@@ -309,7 +236,7 @@ function renderRunForm() {
 function runParams() {
   return {
     kind: "run",
-    pipeline: ($("#run-pipelines input:checked") || {}).value || guide().pipeline,
+    pipeline: ($("#run-pipelines input:checked") || {}).value || myPipeline(),
     batch_size: parseInt($("#run-bs").value, 10),
     input: $("#run-input").value,
     dry_run: $("#run-dry").checked,
@@ -430,13 +357,7 @@ S.handlers.run = {
         r.final_results ? el("button", { type: "button", "data-needs-idle": true, onclick: () => startVerify(r.run_id, box) }, "Check against reference") : null),
       el("div", { class: "verify-slot" }));
     $("#run-outcome").replaceChildren(box);
-    if (!job.params.dry_run) {
-      emit(`run-ok:${job.params.pipeline}`);
-      refreshRuns().then(() => {
-        const sizes = new Set(S.runs.filter((x) => x.pipeline_name === job.params.pipeline && x.status === "SUCCESS").map((x) => x.configured_batch_size));
-        if (sizes.size >= 2) emit(`run-2bs:${job.params.pipeline}`);
-      });
-    }
+    if (!job.params.dry_run) refreshRuns().catch(() => {});
   },
 };
 
@@ -459,7 +380,6 @@ S.handlers.verify = {
     const ok = v === "IDENTICAL";
     verifyBox.firstChild.replaceWith(el("div", { class: `verdict ${ok ? "ok" : "bad"}` }, el("span", { class: "lab" }, "Reference check"),
       el("div", { class: "word" }, v), el("div", { class: "detail" }, ok ? "every Q1/Q2/Q3 row matches tools/reference.py" : (job.result.error || "see output"))));
-    if (ok) emit("verify-ok");
   },
 };
 
@@ -483,7 +403,7 @@ async function loadResults(force) {
   catch (e) { body.replaceChildren(notice(`PostgreSQL is not reachable: ${e.message}`)); sel.replaceChildren(); return; }
   if (!S.runs.length) { sel.replaceChildren(); body.replaceChildren(el("p", { class: "empty" }, "No runs stored yet. Start one on the Run tab (without “dry run”).")); return; }
   const wanted = store("results-run");
-  const mine = S.runs.find((r) => r.pipeline_name === guide().pipeline && r.status === "SUCCESS");
+  const mine = S.runs.find((r) => r.pipeline_name === myPipeline() && r.status === "SUCCESS");
   const pick = S.runs.some((r) => r.run_id === wanted) ? wanted : (mine || S.runs[0]).run_id;
   sel.replaceChildren(...S.runs.map((r) => el("option", { value: r.run_id, selected: r.run_id === pick }, runLabel(r))));
   if (force || body.dataset.run !== pick) renderRun(pick);
@@ -575,7 +495,6 @@ async function renderRun(runId) {
       ["total_request_count", "Requests", "n", int], ["error_rate", "Error rate", "n", (v) => Number(v).toFixed(6)], ["distinct_error_hosts", "Error hosts", "n", int]]));
 
   body.replaceChildren(header, batches, malformed, q1sec, q2sec, q3sec);
-  if (s.status === "SUCCESS") emit(`results:${s.pipeline_name}`);
 }
 function tableOf(rows, cols) {
   return el("div", { class: "scroll" }, el("table", { class: "num" },
@@ -723,7 +642,7 @@ async function loadCompare() {
   if (compareMode === "pair") {
     try { await refreshRuns(); } catch (e) { body.replaceChildren(notice(`PostgreSQL is not reachable: ${e.message}`)); return; }
     const ok = S.runs.filter((r) => r.status === "SUCCESS");
-    const mine = ok.filter((r) => r.pipeline_name === guide().pipeline);
+    const mine = ok.filter((r) => r.pipeline_name === myPipeline());
     const [a, b] = mine.length >= 2 ? [mine[1], mine[0]] : [ok[1], ok[0]];
     for (const [sel, pick] of [["#compare-a", a], ["#compare-b", b]]) {
       $(sel).replaceChildren(...ok.map((r) => el("option", { value: r.run_id, selected: pick && r.run_id === pick.run_id }, runLabel(r))));
@@ -768,8 +687,6 @@ async function loadCompare() {
     body.replaceChildren(el("h3", {}, "Runtime"), el("div", { class: "figure runtime-chart" }, runtimeChart(d.latest)), tbl,
       el("p", { class: "empty" }, "Only one pipeline has a successful run so far; the identical-results check needs two."));
   }
-  emit("compare");
-  if (identical && d.latest.length === 4) emit("compare-all");
 }
 async function renderPair() {
   const a = $("#compare-a").value, b = $("#compare-b").value, body = $("#compare-body");
@@ -794,8 +711,6 @@ async function renderPair() {
         ? `Same results at batch sizes ${int(d.a.configured_batch_size)} and ${int(d.b.configured_batch_size)}: the batch size changes the runtime, not the answers.`
         : "Both runs stored exactly the same Q1, Q2 and Q3 rows.")
       : "The runs differ. If the input files are the same, one of the pipelines does not follow the rules."));
-  emit("compare-pair");
-  if (allSame && d.a.pipeline_name === d.b.pipeline_name && d.a.configured_batch_size !== d.b.configured_batch_size) emit("pair-batching");
 }
 
 // ====================================================================== database
@@ -834,7 +749,6 @@ async function loadDatabase() {
             el("tbody", {}, cons.map((c) => el("tr", {}, el("td", {}, CT[c.type] || c.type), el("td", { class: "constraint" }, c.definition)))))
             : el("p", { class: "muted" }, "No constraints (view).")));
     }));
-  emit("database");
 }
 $("#db-refresh").addEventListener("click", loadDatabase);
 $("#env-refresh").addEventListener("click", () => loadEnv(true));
@@ -844,16 +758,13 @@ $("#member").value = S.member;
 $("#member").addEventListener("change", (e) => {
   S.member = e.target.value;
   store("member", S.member);
-  renderGuide();
   syncCheckDefault();
   renderRunForm();
   if (S.env) renderEnv();
 });
-$("#guide-reset").addEventListener("click", () => { store(guideKey(), []); renderGuide(); });
 if (store("batch-size")) $("#run-bs").value = store("batch-size");
 
 (async function init() {
-  renderGuide();
   renderCheckForm();
   try {
     S.info = await api("/api/info");
