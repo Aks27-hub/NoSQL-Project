@@ -100,7 +100,7 @@ Each presenter starts the demo console in their own terminal:
 python demo.py --browser            # same as: python ui/server.py
 ```
 
-Then they choose their member at the top right. The left column lists their steps and ticks them off.
+Then they choose their member at the top right, which sets the default pipeline on every tab.
 
 ### Sequence (about 18 minutes)
 
