@@ -17,6 +17,8 @@ never hand-copied. Rules: docs/PARSING_RULES.md.
     identity         Q2-top map       any line                          the same line
     q2_top_global    Q2-top reducer   path, count, bytes, hosts         the global top 20, in rank order
     q3_reduce        Q3 reducer       date, hour, host, n, err (sorted) date, hour, err, total, rate, hosts
+    malformed_map    malformed map    raw log line                      split, C, lines / split, B, pos, line
+    malformed_list N malformed reduce (sorted by split)                 record_no, line (escaped)
 
 Staged record = host, timestamp, log_date, log_hour, http_method, resource_path,
 protocol_version, status_code, bytes_transferred, tab-separated. Strings are escaped
@@ -126,6 +128,43 @@ def parse() -> None:
     _counter("malformed", records - parsed)
 
 
+# ======================================================================= which records were malformed
+def malformed_map() -> None:
+    """Map side of the malformed-list job (run only for a batch with malformed records).
+    Same line reading and same regex test as parse(), so a line is listed exactly when
+    parse() counted it as malformed. A mapper only sees its own split, so it emits its
+    split's line count plus each bad line's position inside the split; the reducer turns
+    those into record numbers. Key = the split's start byte, zero-padded so the text sort
+    is the numeric (= file) order."""
+    start = os.environ.get("mapreduce_map_input_start", os.environ.get("map_input_start"))
+    if start is None:
+        raise RuntimeError("Hadoop did not pass the split start (mapreduce_map_input_start)")
+    key = f"{int(start):020d}"
+    line_re = _regex("access_line.regex")
+    n = 0
+    for line in _lines():
+        n += 1
+        if line_re.fullmatch(line) is None:
+            _emit(key, "B", n, esc(line))
+    _emit(key, "C", n)
+
+
+def malformed_list(first_record_no: int) -> None:
+    """Single reducer: splits arrive in file order. record_no = first record of the batch
+    + lines in all earlier splits + position inside the split - 1."""
+    before = 0
+    for _key, group in groupby(_fields(), key=lambda f: f[0]):
+        count, bad = 0, []
+        for f in group:
+            if f[1] == "C":
+                count = int(f[2])
+            else:
+                bad.append((int(f[2]), f[3]))
+        for pos, line in sorted(bad):
+            _emit(first_record_no + before + pos - 1, line)   # line stays escaped
+        before += count
+
+
 # ======================================================================= map functions
 def q1_map() -> None:
     n = 0
@@ -209,12 +248,14 @@ def q3_reduce() -> None:
 
 TASKS = {"parse": parse, "q1_map": q1_map, "q2_map": q2_map, "q3_map": q3_map,
          "identity": identity, "q2_top_local": q2_top_local, "q2_top_global": q2_top_global,
-         "q3_reduce": q3_reduce}
+         "q3_reduce": q3_reduce, "malformed_map": malformed_map}
 
 if __name__ == "__main__":
     task = sys.argv[1] if len(sys.argv) > 1 else ""
     if task == "sum":
         sum_k(int(sys.argv[2]))
+    elif task == "malformed_list":
+        malformed_list(int(sys.argv[2]))
     elif task in TASKS:
         TASKS[task]()
     else:

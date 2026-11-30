@@ -112,7 +112,16 @@ docker exec -it nasa-postgres psql -U nasa -d nasa_etl                 # e.g. SE
 
 ### Malformed records
 
-A record is malformed if it does not match the shared line regex (`docs/PARSING_RULES.md` section 5). Besides the count, a pipeline may report **which** records were malformed: `BatchCounts(..., malformed_records=(MalformedRecord(record_no, line), ...))` in `ingest_batch`, where `record_no` is the record's position in the whole input (`batch.first_record_no + line_in_batch - 1`) and `line` its text. The orchestrator passes the list in the `batch_stats` payload, the loader checks that it is complete (one entry per malformed record) and stores it in the `malformed_records` table, and `report.py` lists them. Pipelines that do not report them still work (the report then says so).
+A record is malformed if it does not match the shared line regex (`docs/PARSING_RULES.md` section 5). Besides the count, a pipeline may report **which** records were malformed: `BatchCounts(..., malformed_records=(MalformedRecord(record_no, line), ...))` in `ingest_batch`, where `record_no` is the record's position in the whole input (`batch.first_record_no + line_in_batch - 1`) and `line` its text. The orchestrator passes the list in the `batch_stats` payload, the loader checks that it is complete (one entry per malformed record) and stores it in the `malformed_records` table, and `report.py` lists them. All four pipelines report them, and each looks them up only for a batch whose count says it has malformed records, so other batches pay nothing extra:
+
+| Pipeline | How it finds which records were malformed |
+|---|---|
+| Hive | `malformed.hql`: the batch file through the same regex table, numbered by byte offset (`ROW_NUMBER`) |
+| Pig | `malformed.pig`: the same load and regex as `ingest.pig`, numbered with `RANK` (input order) |
+| MapReduce | `malformed_map` / `malformed_list` in `mr_tasks.py`: each mapper numbers the lines of its split, one reducer adds the line counts of the earlier splits |
+| MongoDB | the parse aggregation keeps the record number and raw line on malformed documents only; they are read back sorted by record number |
+
+The `--test` of the MongoDB, MapReduce and Hive runners checks the 18 malformed test vectors are listed with the right record number and text (Pig has no `--test`). A pipeline that does not report them still works (the report then says so).
 
 ```sql
 SELECT record_no, batch_id, raw_line FROM malformed_records WHERE run_id = '<run_id>' ORDER BY record_no;

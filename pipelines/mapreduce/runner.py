@@ -4,7 +4,9 @@ Hadoop Streaming jobs; the map and reduce functions are in mr_tasks.py (Python).
 
     ingest_batch   1 map-only job per batch: parse the raw batch file in the mappers,
                    keep the parsed records in this run's staging area, count
-                   records / parsed / malformed with Hadoop counters
+                   records / parsed / malformed with Hadoop counters.
+                   Only for a batch with malformed records, 1 more job lists which
+                   records they were (record number in the whole input + the line's text)
     finalize       Q1:  map (date, status)        -> combine/reduce: count, bytes
                    Q2:  map (path, host)          -> reduce: per path count, bytes, distinct
                         hosts, each reducer's top 20  -> 1 reducer: global top 20
@@ -52,7 +54,8 @@ _REPO = Path(__file__).resolve().parents[2]
 if str(_REPO) not in sys.path:  # allows `python pipelines/mapreduce/runner.py --test`
     sys.path.insert(0, str(_REPO))
 
-from pipelines.base import BatchCounts, BatchInfo, FinalOutput, PipelineRunner, RunContext  # noqa: E402
+from pipelines.base import (BatchCounts, BatchInfo, FinalOutput, MalformedRecord,  # noqa: E402
+                            PipelineRunner, RunContext)
 from pipelines.mapreduce.mr_tasks import COUNTER_GROUP, unesc  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
@@ -134,11 +137,25 @@ class MapReduceRunner(PipelineRunner):
                 f"batch {bid}: MapReduce read {counts.record_count} records "
                 f"(parsed {counts.parsed_count} + malformed {counts.malformed_count}) "
                 f"but the batch file has {batch.record_count} lines")
+
+        # which records were malformed: only asked for when there are any (no extra job otherwise)
+        bad: tuple[MalformedRecord, ...] = ()
+        if counts.malformed_count:
+            out = f"{self._out}/malformed_{bid:06d}"
+            self._job(f"malformed_{bid}", inputs=[src], output=out, mapper="malformed_map",
+                      reducer=f"malformed_list {batch.first_record_no}", reducers=1)
+            bad = tuple(sorted((MalformedRecord(int(f[0]), unesc(f[1])) for f in self._read_rows(out)),
+                               key=lambda m: m.record_no))
+            if len(bad) != counts.malformed_count:
+                raise RuntimeError(f"batch {bid}: MapReduce counted {counts.malformed_count} malformed "
+                                   f"records but listed {len(bad)}")
+
         self._batches += 1
         self._parsed += counts.parsed_count
         self._malformed += counts.malformed_count
         self._remove_input(src)
-        return counts
+        return BatchCounts(parsed_count=counts.parsed_count, malformed_count=counts.malformed_count,
+                           malformed_records=bad)
 
     def finalize(self, ctx: RunContext) -> FinalOutput:
         """Timed: Q1/Q2/Q3 as MapReduce jobs over every batch staged in this run."""
@@ -390,6 +407,14 @@ def _test_vectors(argv: list[str]) -> int:
         if counts.malformed_count != expected_bad or next(got, None) is not None:
             failed += 1
             print(f"FAIL counts: malformed {counts.malformed_count} (expected {expected_bad})")
+        # WHICH records: record number (line i of the file = record i) and exact text
+        want_list = [(i + 1, v["line"]) for i, v in enumerate(vectors) if v["expected"] is None]
+        got_list = [(m.record_no, m.line) for m in counts.malformed_records]
+        if got_list != want_list:
+            failed += 1
+            print(f"FAIL malformed records: expected {want_list}, got {got_list}")
+        else:
+            print(f"malformed records: all {len(got_list)} reported with the right record number and text")
         print(f"MapReduce: {len(vectors) - failed}/{len(vectors)} test vectors passed "
               f"(parsed {counts.parsed_count}, malformed {counts.malformed_count})")
         runner.cleanup(ctx, True)

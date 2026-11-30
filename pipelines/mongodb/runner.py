@@ -28,7 +28,8 @@ _REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__
 if _REPO not in sys.path:  # allows `python pipelines/mongodb/runner.py --test`
     sys.path.insert(0, _REPO)
 
-from pipelines.base import BatchCounts, BatchInfo, FinalOutput, PipelineRunner, RunContext  # noqa: E402
+from pipelines.base import (BatchCounts, BatchInfo, FinalOutput, MalformedRecord,  # noqa: E402
+                            PipelineRunner, RunContext)
 
 
 def _read_regex(name: str) -> str:
@@ -64,6 +65,10 @@ def parse_stages() -> list[dict]:
         {"$set": {"log_date": {"$cond": ["$ok", {"$concat": [_cap("m", 4), "-", "$mm", "-", _cap("m", 2)]}, None]}}},
         {"$project": {
             "_id": 1, "b": 1, "ok": 1,
+            # malformed records keep their record number and raw text (to report WHICH they were);
+            # parsed records do not carry them
+            "n": {"$cond": ["$ok", "$$REMOVE", "$n"]},
+            "line": {"$cond": ["$ok", "$$REMOVE", "$line"]},
             "host": {"$cond": ["$ok", _cap("m", 0), None]},
             "timestamp": {"$cond": ["$ok", {"$concat": ["$log_date", " ", _cap("m", 5), ":",
                                                        _cap("m", 6), ":", _cap("m", 7)]}, None]},
@@ -141,9 +146,13 @@ class MongoRunner(PipelineRunner):
         # load: raw lines exactly as in the batch file (UTF-8 with replacement, like Hadoop)
         with open(batch.path, "rb") as fh:
             lines = fh.read().split(b"\n")[:-1]  # every line ends with '\n'
+        # n = the record's number in the whole input (its position, so WHICH records were
+        # malformed can be reported; the parse stages drop it again for parsed records)
+        first = batch.first_record_no
         for i in range(0, len(lines), INSERT_CHUNK):
-            self.raw.insert_many([{"b": batch.batch_id, "line": l.decode("utf-8", errors="replace")}
-                                  for l in lines[i:i + INSERT_CHUNK]], ordered=False)
+            self.raw.insert_many([{"b": batch.batch_id, "n": first + i + j,
+                                   "line": l.decode("utf-8", errors="replace")}
+                                  for j, l in enumerate(lines[i:i + INSERT_CHUNK])], ordered=False)
         # transform inside MongoDB
         self.raw.aggregate(parse_stages() + [{"$merge": {"into": self.records.name,
                                                           "whenMatched": "fail", "whenNotMatched": "insert"}}],
@@ -151,7 +160,18 @@ class MongoRunner(PipelineRunner):
         self.raw.delete_many({})
         counts = {d["_id"]: d["n"] for d in self.records.aggregate(
             [{"$match": {"b": batch.batch_id}}, {"$group": {"_id": "$ok", "n": {"$sum": 1}}}])}
-        return BatchCounts(parsed_count=counts.get(True, 0), malformed_count=counts.get(False, 0))
+        parsed, malformed = counts.get(True, 0), counts.get(False, 0)
+        bad = self.malformed_of_batch(self.records, batch.batch_id) if malformed else ()
+        if len(bad) != malformed:
+            raise RuntimeError(f"batch {batch.batch_id}: MongoDB counted {malformed} malformed records "
+                               f"but listed {len(bad)}")
+        return BatchCounts(parsed_count=parsed, malformed_count=malformed, malformed_records=bad)
+
+    @staticmethod
+    def malformed_of_batch(coll, batch_id: int) -> tuple[MalformedRecord, ...]:
+        """WHICH records of the batch were malformed: record number + raw line, in input order."""
+        return tuple(MalformedRecord(d["n"], d["line"]) for d in coll.find(
+            {"b": batch_id, "ok": False}, {"_id": 0, "n": 1, "line": 1}).sort("n", 1))
 
     def finalize(self, ctx: RunContext) -> FinalOutput:
         agg = lambda p: list(self.records.aggregate(p, allowDiskUse=True))  # noqa: E731
@@ -180,9 +200,14 @@ def _test_vectors() -> int:
     client = MongoClient(os.getenv("NASA_MONGO_URI", "mongodb://localhost:27017"), serverSelectionTimeoutMS=10_000)
     coll = client["nasa_etl"]["vector_test"]
     coll.drop()
-    coll.insert_many([{"_id": i, "b": 1, "line": v["line"]} for i, v in enumerate(vectors)])
-    got = {d["_id"]: d for d in coll.aggregate(parse_stages())}
+    coll.insert_many([{"_id": i, "b": 1, "n": i + 1, "line": v["line"]} for i, v in enumerate(vectors)])
+    out = client["nasa_etl"]["vector_test_out"]
+    out.drop()
+    coll.aggregate(parse_stages() + [{"$out": out.name}])
+    got = {d["_id"]: d for d in out.find()}
+    got_bad = [(m.record_no, m.line) for m in MongoRunner.malformed_of_batch(out, 1)]
     coll.drop()
+    out.drop()
     fields = ("host", "timestamp", "log_date", "log_hour", "http_method", "resource_path",
               "protocol_version", "status_code", "bytes_transferred")
     failed = 0
@@ -192,6 +217,13 @@ def _test_vectors() -> int:
         if actual != v["expected"]:
             failed += 1
             print(f"FAIL {v['id']}: expected {v['expected']}, got {actual}")
+    # WHICH records: record number (line i of the input = record i) and exact text
+    want_bad = [(i + 1, v["line"]) for i, v in enumerate(vectors) if v["expected"] is None]
+    if got_bad != want_bad:
+        failed += 1
+        print(f"FAIL malformed records: expected {want_bad}, got {got_bad}")
+    else:
+        print(f"malformed records: all {len(got_bad)} reported with the right record number and text")
     print(f"MongoDB: {len(vectors) - failed}/{len(vectors)} test vectors passed")
     return 1 if failed else 0
 

@@ -3,6 +3,8 @@ Apache Pig pipeline (implements pipelines/base.py: PipelineRunner).
 
     ingest.pig    once per batch: parse the raw batch file inside Pig, keep the parsed
                   records in this run's staging area, count parsed / malformed
+    malformed.pig only for a batch with malformed records: which records they were
+                  (record number in the whole input + the line's text)
     finalize.pig  once per run:   Q1, Q2, Q3 over every staged batch
 
 Python only starts Pig, links/copies the raw batch file into Pig's staging area and
@@ -28,7 +30,8 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
-from pipelines.base import BatchCounts, BatchInfo, FinalOutput, PipelineRunner, RunContext
+from pipelines.base import (BatchCounts, BatchInfo, FinalOutput, MalformedRecord, PipelineRunner,
+                            RunContext)
 
 HERE = Path(__file__).resolve().parent
 TRUE = ("1", "true", "yes", "on")
@@ -99,9 +102,26 @@ class PigRunner(PipelineRunner):
                 f"batch {bid}: Pig read {counts.record_count} records "
                 f"(parsed {counts.parsed_count} + malformed {counts.malformed_count}) "
                 f"but the batch file has {batch.record_count} lines")
+
+        # which records were malformed: only asked for when there are any (no extra Pig job otherwise)
+        bad: tuple[MalformedRecord, ...] = ()
+        if counts.malformed_count:
+            self._run_script("malformed.pig", f"malformed_{bid}", {
+                "BATCH_FILE": batch_file,
+                "FIRST_RECORD_NO": str(batch.first_record_no),
+                "OUTPUT_DIR": out_dir,
+            })
+            bad = tuple(sorted((MalformedRecord(int(r["record_no"]), r["line"] or "")
+                                for r in self._read_json_rows(f"{out_dir}/malformed")),
+                               key=lambda m: m.record_no))
+            if len(bad) != counts.malformed_count:
+                raise RuntimeError(f"batch {bid}: Pig counted {counts.malformed_count} malformed records "
+                                   f"but listed {len(bad)}")
+
         self._batches += 1
         self._remove_input(batch_file)
-        return counts
+        return BatchCounts(parsed_count=counts.parsed_count, malformed_count=counts.malformed_count,
+                           malformed_records=bad)
 
     def finalize(self, ctx: RunContext) -> FinalOutput:
         """Timed: Q1/Q2/Q3 over everything ingested for ctx.run_id."""
