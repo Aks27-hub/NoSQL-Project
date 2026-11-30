@@ -464,9 +464,17 @@ def job_run(job: Job) -> None:
                stored=ok and not p["dry_run"])
 
 
+RULE_FILES = ("common/access_line.regex", "common/request.regex", "common/parser.py")
+
+
 def reference_path(inputs: list[str]) -> Path:
-    """Where the reference results for exactly these input files are cached (work/ui/)."""
-    key = hashlib.sha1("|".join(f"{os.path.abspath(f)}:{os.path.getsize(f)}" for f in inputs).encode()).hexdigest()[:12]
+    """Where the reference results for exactly these input files are cached (work/ui/).
+    The key includes the parsing rules themselves, so a changed regex or parser never
+    reuses a reference computed with the old rules."""
+    h = hashlib.sha1("|".join(f"{os.path.abspath(f)}:{os.path.getsize(f)}" for f in inputs).encode())
+    for name in RULE_FILES:
+        h.update((REPO / name).read_bytes())
+    key = h.hexdigest()[:12]
     UI_WORK.mkdir(parents=True, exist_ok=True)
     return UI_WORK / f"reference_{key}.json"
 
@@ -514,13 +522,25 @@ def job_check(job: Job) -> None:
     job.finish("stopped" if job.stop_requested else "done", checks=results)
 
 
+def _inputs_from_result(final: Path) -> list[str]:
+    """Input files of a run that is not in the database (a dry run): recognised by its record
+    count, which is unique for each input choice of this console."""
+    with open(final, encoding="utf-8") as fh:
+        records = json.load(fh)["totals"]["record_count"]
+    for choice, expected in EXPECTED_RECORDS.items():
+        if records == expected:
+            return resolve_inputs(choice)
+    raise RuntimeError(f"cannot tell which input files this run read ({records:,} records): "
+                       "compare it on the command line with tools/reference.py --input ... --compare")
+
+
 def job_verify(job: Job) -> None:
     """A stored run's final_results.json against tools/reference.py for the same input files."""
     run_id = job.params["run_id"]
     final = REPO / "work" / run_id / "final_results.json"
     if not final.exists():
         raise RuntimeError(f"{final} not found (runs are verifiable on the machine that ran them)")
-    inputs = job.params.get("inputs") or default_inputs()
+    inputs = job.params.get("inputs") or _inputs_from_result(final)
     ref = _reference_for(inputs, job)
     rc, out = job.run([PY, "-u", "tools/reference.py", "-o", str(ref), "--compare", str(final)])
     job.finish("done", verdict=_verdict(out), run_id=run_id)
