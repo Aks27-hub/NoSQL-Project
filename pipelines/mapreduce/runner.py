@@ -4,7 +4,8 @@ Hadoop Streaming jobs; the map and reduce functions are in mr_tasks.py (Python).
 
     ingest_batch   1 map-only job per batch: parse the raw batch file in the mappers,
                    keep the parsed records in this run's staging area, count
-                   records / parsed / malformed with Hadoop counters
+                   records / parsed / malformed with Hadoop counters. Only if the batch has
+                   malformed lines: 1 more job lists WHICH records they were (number + text)
     finalize       Q1:  map (date, status)        -> combine/reduce: count, bytes
                    Q2:  map (path, host)          -> reduce: per path count, bytes, distinct
                         hosts, each reducer's top 20  -> 1 reducer: global top 20
@@ -31,6 +32,7 @@ Options (orchestrator --opt key=value):
     mr_scratch=/some/dir       local scratch root. Default: under the run's work dir, or a temp
                                dir if that path contains spaces (hadoop -files cannot take them)
     hdfs_root=/tmp/nasa_mr     cluster mode: HDFS staging root
+    track_malformed=0          do not list which records were malformed (only count them)
     keep_mr_output=1           keep staging and job output after the run (debugging)
 
 Check the parsing on the shared test vectors (runs a real ingest job):
@@ -38,6 +40,7 @@ Check the parsing on the shared test vectors (runs a real ingest job):
 """
 from __future__ import annotations
 
+import base64
 import concurrent.futures
 import glob
 import os
@@ -52,7 +55,8 @@ _REPO = Path(__file__).resolve().parents[2]
 if str(_REPO) not in sys.path:  # allows `python pipelines/mapreduce/runner.py --test`
     sys.path.insert(0, str(_REPO))
 
-from pipelines.base import BatchCounts, BatchInfo, FinalOutput, PipelineRunner, RunContext  # noqa: E402
+from pipelines.base import (BatchCounts, BatchInfo, FinalOutput, MalformedRecord,  # noqa: E402
+                            PipelineRunner, RunContext)
 from pipelines.mapreduce.mr_tasks import COUNTER_GROUP, unesc  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
@@ -80,6 +84,7 @@ class MapReduceRunner(PipelineRunner):
         self._reducers = int(o.get("reducers", "1"))
         self._local_tasks = int(o.get("local_tasks", min(os.cpu_count() or 1, 4)))
         self._parallel = o.get("parallel_queries", "1").lower() in TRUE
+        self._track_malformed = o.get("track_malformed", "1").lower() in TRUE
         if self._reducers < 1 or self._local_tasks < 1:
             raise ValueError("reducers and local_tasks must be >= 1")
 
@@ -134,11 +139,33 @@ class MapReduceRunner(PipelineRunner):
                 f"batch {bid}: MapReduce read {counts.record_count} records "
                 f"(parsed {counts.parsed_count} + malformed {counts.malformed_count}) "
                 f"but the batch file has {batch.record_count} lines")
+        if self._track_malformed:
+            counts = BatchCounts(counts.parsed_count, counts.malformed_count,
+                                 self._malformed_records(batch, src, counts.malformed_count))
         self._batches += 1
         self._parsed += counts.parsed_count
         self._malformed += counts.malformed_count
         self._remove_input(src)
         return counts
+
+    def _malformed_records(self, batch: BatchInfo, src: str, expected: int) -> tuple[MalformedRecord, ...]:
+        """WHICH records were malformed. Only for a batch that has some: a second job reads the
+        batch again with the byte offset of every line; one reducer turns split offsets and
+        line counts into line numbers (all in Hadoop, see mr_tasks.malformed_map/_reduce)."""
+        if expected == 0:
+            return ()
+        bid = batch.batch_id
+        out = f"{self._root}/malformed/batch_{bid:06d}"
+        self._job(f"malformed_{bid}", inputs=[src], output=out, mapper="malformed_map",
+                  reducer="malformed_reduce", reducers=1, key_fields=1,
+                  extra_conf={"stream.map.input.ignoreKey": "false"})
+        records = tuple(MalformedRecord(batch.first_record_no + int(f[0]) - 1,
+                                        base64.b64decode(f[1]).decode("utf-8"))
+                        for f in self._read_rows(out))
+        if len(records) != expected:
+            raise RuntimeError(f"batch {bid}: the malformed-records job found {len(records)} "
+                               f"lines, the ingest job counted {expected}")
+        return records
 
     def finalize(self, ctx: RunContext) -> FinalOutput:
         """Timed: Q1/Q2/Q3 as MapReduce jobs over every batch staged in this run."""
@@ -218,7 +245,8 @@ class MapReduceRunner(PipelineRunner):
     # ------------------------------------------------------------------ running Hadoop
     def _job(self, tag: str, *, inputs: list[str], output: str, mapper: str, reducers: int,
              combiner: str | None = None, reducer: str | None = None,
-             key_fields: int | None = None, partition_fields: int | None = None) -> dict:
+             key_fields: int | None = None, partition_fields: int | None = None,
+             extra_conf: dict | None = None) -> dict:
         """Run one Hadoop Streaming job; return its counters {(group, name): value}."""
         py = f"{self._python} mr_tasks.py"
         conf = {
@@ -240,6 +268,7 @@ class MapReduceRunner(PipelineRunner):
             conf["stream.num.reduce.output.key.fields"] = str(key_fields)
         if partition_fields:
             conf["mapreduce.partition.keypartitioner.options"] = f"-k1,{partition_fields}"
+        conf.update(extra_conf or {})
 
         cmd = [self._hadoop, "jar", self._jar]
         for k, v in conf.items():
@@ -390,8 +419,15 @@ def _test_vectors(argv: list[str]) -> int:
         if counts.malformed_count != expected_bad or next(got, None) is not None:
             failed += 1
             print(f"FAIL counts: malformed {counts.malformed_count} (expected {expected_bad})")
+        # which records: number = position in the file (1-based), text = the line itself
+        want = [(i + 1, v["line"]) for i, v in enumerate(vectors) if v["expected"] is None]
+        listed = [(m.record_no, m.line) for m in (counts.malformed_records or ())]
+        if listed != want:
+            failed += 1
+            print(f"FAIL malformed records: expected {want[:3]}…, got {listed[:3]}…")
         print(f"MapReduce: {len(vectors) - failed}/{len(vectors)} test vectors passed "
-              f"(parsed {counts.parsed_count}, malformed {counts.malformed_count})")
+              f"(parsed {counts.parsed_count}, malformed {counts.malformed_count}, "
+              f"{len(listed)} malformed records listed with their numbers)")
         runner.cleanup(ctx, True)
         return 1 if failed else 0
     finally:

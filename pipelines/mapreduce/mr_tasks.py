@@ -9,6 +9,8 @@ never hand-copied. Rules: docs/PARSING_RULES.md.
 
     task             used in          input lines                       output lines
     parse            ingest (map)     raw log line                      staged record (9 fields)
+    malformed_map    malformed (map)  byte offset, raw log line         split summary + malformed lines
+    malformed_reduce malformed (red.) split summaries                   line number in batch, base64(line)
     q1_map           Q1 map           staged record                     date, status, 1, bytes
     q2_map           Q2 map           staged record (path not NULL)     path, host, 1, bytes
     q3_map           Q3 map           staged record                     date, hour, host, 1, is_error
@@ -126,6 +128,47 @@ def parse() -> None:
     _counter("malformed", records - parsed)
 
 
+# ======================================================================= which records were malformed
+def malformed_map() -> None:
+    """Second pass over a batch that HAS malformed lines (the runner only starts it then).
+    Input lines are 'byte offset<TAB>raw line' (stream.map.input.ignoreKey=false). A mapper only
+    sees its own split, so it emits the split's first offset, its line count and the malformed
+    lines with their position inside the split; the reducer turns that into record numbers."""
+    import base64
+    line_re = _regex("access_line.regex")
+    first, n = None, 0
+    bad = []
+    for line in _lines():
+        offset, _, text = line.partition("\t")
+        if first is None:
+            first = int(offset)
+        n += 1
+        if line_re.fullmatch(text) is None:   # the same test as in parse()
+            bad.append((n, base64.b64encode(text.encode("utf-8")).decode("ascii")))
+    if first is not None:
+        _emit(first, "S", n)
+        for i, b64 in bad:
+            _emit(first, "M", i, b64)
+
+
+def malformed_reduce() -> None:
+    """One reducer: splits ordered by first byte offset -> running line count -> line number
+    of each malformed line inside the batch. Output: line_in_batch, base64(line)."""
+    splits: dict[int, list] = {}
+    for f in _fields():
+        entry = splits.setdefault(int(f[0]), [0, []])
+        if f[1] == "S":
+            entry[0] = int(f[2])
+        else:
+            entry[1].append((int(f[2]), f[3]))
+    before = 0
+    for first in sorted(splits):
+        count, bad = splits[first]
+        for i, b64 in sorted(bad):
+            _emit(before + i, b64)
+        before += count
+
+
 # ======================================================================= map functions
 def q1_map() -> None:
     n = 0
@@ -207,7 +250,7 @@ def q3_reduce() -> None:
         _emit(log_date, log_hour, errors, total, repr(rate), error_hosts)
 
 
-TASKS = {"parse": parse, "q1_map": q1_map, "q2_map": q2_map, "q3_map": q3_map,
+TASKS = {"parse": parse, "malformed_map": malformed_map, "malformed_reduce": malformed_reduce, "q1_map": q1_map, "q2_map": q2_map, "q3_map": q3_map,
          "identity": identity, "q2_top_local": q2_top_local, "q2_top_global": q2_top_global,
          "q3_reduce": q3_reduce}
 
