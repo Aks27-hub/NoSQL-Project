@@ -78,7 +78,8 @@ def parse_stages() -> list[dict]:
             "resource_path": {"$cond": [{"$eq": ["$req", None]}, None, _null_if_empty(_cap("req", 1))]},
             "protocol_version": {"$cond": [{"$eq": ["$req", None]}, None, _null_if_empty(_cap("req", 2))]},
             "status_code": {"$cond": ["$ok", {"$toInt": _cap("m", 10)}, None]},
-            "bytes_transferred": {"$cond": ["$ok", {"$cond": [{"$eq": [_cap("m", 11), "-"]}, {"$toLong": 0},
+            # missing bytes group (null capture) or '-' -> 0
+            "bytes_transferred": {"$cond": ["$ok", {"$cond": [{"$in": [_cap("m", 11), [None, "-"]]}, {"$toLong": 0},
                                                               {"$toLong": _cap("m", 11)}]}, None]},
         }},
     ]

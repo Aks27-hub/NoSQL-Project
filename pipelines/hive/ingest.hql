@@ -76,7 +76,7 @@ SELECT
     NULLIF(regexp_extract(request, '__REQUEST_REGEX__', 2), ''),
     NULLIF(regexp_extract(request, '__REQUEST_REGEX__', 3), ''),
     CAST(status AS INT),
-    CAST(IF(bytes = '-', '0', bytes) AS BIGINT)
+    CAST(IF(bytes IS NULL OR bytes = '' OR bytes = '-', '0', bytes) AS BIGINT)   -- missing or '-' -> 0
 WHERE host IS NOT NULL
 
 INSERT INTO TABLE __STATS_TABLE__

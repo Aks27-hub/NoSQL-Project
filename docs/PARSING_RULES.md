@@ -26,7 +26,7 @@ Every rule below was checked against all 3,461,613 records of the dataset (secti
 ## 2. Regex 1: the log line
 
 ```
-^([^ ]+) [^ ]+ [^ ]+ \[((0[1-9]|[12][0-9]|3[01])/(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)/([0-9]{4}):([01][0-9]|2[0-3]):([0-5][0-9]):([0-5][0-9]) ([+-][0-9]{4}))\] "(.*)" ([0-9]{3}) ([0-9]+|-)$
+^([^ ]+) [^ ]+ [^ ]+ \[((0[1-9]|[12][0-9]|3[01])/(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)/([0-9]{4}):([01][0-9]|2[0-3]):([0-5][0-9]):([0-5][0-9]) ([+-][0-9]{4}))\] "(.*)" ([0-9]{3})(?: ([0-9]+|-))?$
 ```
 
 | group | field | example |
@@ -51,7 +51,7 @@ The regex itself does all the validation, so engines need no extra checks:
 * ident and authuser can be anything without spaces (always `-` in this dataset).
 * day 01–31, month is one of 12 case-sensitive English abbreviations, hour 00–23, minute/second 00–59, offset `±hhmm`.
 * The request is everything between the first `"` after `]` and the **last** `" ` before the status. It may itself contain quotes (32 real lines do).
-* status = exactly 3 digits. bytes = digits or `-`.
+* status = exactly 3 digits. bytes = digits or `-`, or **missing** (the line ends right after the status). The bytes part `(?: ([0-9]+|-))?` is optional but not a new capture group, so the group numbers stay 1-12; a missing bytes field leaves group 12 empty (NULL / None / null).
 
 ## 3. Derived fields of a parsed record
 
@@ -65,7 +65,7 @@ The regex itself does all the validation, so engines need no extra checks:
 | `resource_path` | from regex 2, NULL if absent | string |
 | `protocol_version` | from regex 2, NULL if absent | string |
 | `status_code` | integer value of group 11 | int |
-| `bytes_transferred` | `-` becomes 0, otherwise the integer value of group 12 | **64-bit** |
+| `bytes_transferred` | `-` or missing (group 12 empty) becomes 0, otherwise the integer value of group 12 | **64-bit** |
 
 * Month table: `Jan 01, Feb 02, Mar 03, Apr 04, May 05, Jun 06, Jul 07, Aug 08, Sep 09, Oct 10, Nov 11, Dec 12`. Build the date by string concatenation and a lookup table.
 * **No timezone conversion.** `log_date` and `log_hour` are the server's local time exactly as written. Every line in the dataset is `-0400`.
@@ -115,7 +115,7 @@ How many records fall into each case: all three present 3,455,440; no protocol 6
 * Malformed records are **counted, never dropped silently**: `malformed_count` is reported per batch and per run, and is stored in `batches`.
 * They are excluded from all three queries.
 * In this dataset exactly **1** record is malformed: the truncated last line of Jul95, `alyssa.p`.
-* The test vectors cover 18 malformed cases (bad month, hour 24, 2-digit status, `-5` bytes, trailing space, tab separator, …).
+* The test vectors cover 17 malformed cases (bad month, hour 24, 2-digit status, `-5` bytes, trailing space, tab separator, …). A line without a bytes field is **not** malformed: bytes = 0, as the project statement requires (test vector `bytes_missing`).
 
 ## 6. Making engines behave the same (read this before writing your parser)
 
@@ -167,21 +167,21 @@ SPLIT m INTO ok IF f IS NOT NULL, bad OTHERWISE;
 ```
 `f.$0` = group 1, …, `f.$11` = group 12. Apply regex 2 with a second `REGEX_EXTRACT_ALL` on the request.
 * For the month, use a `CASE` expression or a join with a 12-row relation.
-* Cast bytes to `long`.
+* Cast bytes to `long`; a NULL (missing) or `-` bytes field becomes `0L`.
 * Don't use `ToDate`.
 
 **Hive.**
 * Use an external table per batch with `ROW FORMAT SERDE 'org.apache.hadoop.hive.serde2.RegexSerDe' WITH SERDEPROPERTIES ("input.regex" = "<regex 1, Java-escaped>")`, with 12 `STRING` columns. Non-matching lines come back as all-NULL rows, so malformed = `host IS NULL`.
 * Then `INSERT INTO` a parsed table partitioned by `(run_id, batch_id)`.
 * Request fields: `NULLIF(regexp_extract(request, '<regex 2>', n), '')`.
-* For the month, use a `CASE`. Bytes: `CAST(IF(bytes='-', '0', bytes) AS BIGINT)`.
+* For the month, use a `CASE`. Bytes: `CAST(IF(bytes IS NULL OR bytes='' OR bytes='-', '0', bytes) AS BIGINT)`.
 
 **MongoDB.**
 * Python reads the batch file and inserts the **raw** lines as `{run_id, batch_id, line_no, line}` (decode as UTF-8 with `errors="replace"`).
 * All parsing happens in an aggregation pipeline: `$regexFind: {input: "$line", regex: <regex 1>}`; a `null` result means malformed; take `captures` with `$arrayElemAt`.
 * For the month, use `$indexOfArray` on `["Jan",…,"Dec"]` + 1, then pad to 2 digits.
 * Apply regex 2 with a second `$regexFind`, and turn `null`/`""` into `null`.
-* `$merge` the parsed docs into a per-run collection. Use `$toLong` for bytes, `$addToSet` + `$size` for distinct hosts, and `allowDiskUse: true`.
+* `$merge` the parsed docs into a per-run collection. Use `$toLong` for bytes (a `null` capture = missing bytes, or `-`, becomes 0), `$addToSet` + `$size` for distinct hosts, and `allowDiskUse: true`.
 
 ## 9. Known-good numbers for the full dataset (both months)
 

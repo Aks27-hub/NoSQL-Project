@@ -84,7 +84,7 @@ def parse_record(line: str) -> Optional[dict]:
         "resource_path": path,
         "protocol_version": proto,
         "status_code": int(g("status")),
-        "bytes_transferred": 0 if g("bytes") == "-" else int(g("bytes")),
+        "bytes_transferred": 0 if g("bytes") in (None, "-") else int(g("bytes")),  # missing or '-' -> 0
     }
 
 

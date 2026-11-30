@@ -119,7 +119,7 @@ def parse() -> None:
         r = request_re.fullmatch(g(10))
         method, path, proto = ((r.group(1) or None, r.group(2) or None, r.group(3) or None)
                                if r else (None, None, None))  # empty or missing -> NULL
-        nbytes = 0 if g(12) == "-" else int(g(12))           # '-' -> 0, Python int = 64-bit safe
+        nbytes = 0 if g(12) in (None, "-") else int(g(12))   # missing or '-' -> 0, Python int = 64-bit safe
         _emit(esc(g(1)), f"{log_date} {g(6)}:{g(7)}:{g(8)}", log_date, int(g(6)),
               esc(method), esc(path), esc(proto), int(g(11)), nbytes)
         parsed += 1

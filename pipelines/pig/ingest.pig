@@ -80,7 +80,7 @@ parsed = FOREACH with_request GENERATE
     ((r IS NOT NULL AND SIZE((chararray)r.$1) > 0L) ? (chararray)r.$1 : (chararray)null) AS resource_path,
     ((r IS NOT NULL AND SIZE((chararray)r.$2) > 0L) ? (chararray)r.$2 : (chararray)null) AS protocol_version,
     (int)status AS status_code,
-    (bytes == '-' ? 0L : (long)bytes) AS bytes_transferred;   -- 64-bit
+    ((bytes IS NULL OR bytes == '-') ? 0L : (long)bytes) AS bytes_transferred;   -- missing or '-' -> 0; 64-bit
 
 -- ---------------------------------------------------------------- store
 -- BinStorage keeps types and NULLs exactly and needs no delimiter, so a

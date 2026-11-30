@@ -603,9 +603,19 @@
   },
   {
    "id": "bytes_missing",
-   "description": "synthetic",
+   "description": "synthetic: no bytes field after the status -> bytes 0 (project statement: missing or '-' is 0)",
    "line": "h3 - - [01/Jul/1995:10:00:00 -0400] \"GET / HTTP/1.0\" 200",
-   "expected": null
+   "expected": {
+    "host": "h3",
+    "timestamp": "1995-07-01 10:00:00",
+    "log_date": "1995-07-01",
+    "log_hour": 10,
+    "http_method": "GET",
+    "resource_path": "/",
+    "protocol_version": "HTTP/1.0",
+    "status_code": 200,
+    "bytes_transferred": 0
+   }
   },
   {
    "id": "trailing_space_after_bytes",

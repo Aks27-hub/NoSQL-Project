@@ -121,7 +121,7 @@ A record is malformed if it does not match the shared line regex (`docs/PARSING_
 | MapReduce | `malformed_map` / `malformed_list` in `mr_tasks.py`: each mapper numbers the lines of its split, one reducer adds the line counts of the earlier splits |
 | MongoDB | the parse aggregation keeps the record number and raw line on malformed documents only; they are read back sorted by record number |
 
-The `--test` of the MongoDB, MapReduce and Hive runners checks the 18 malformed test vectors are listed with the right record number and text (Pig has no `--test`). A pipeline that does not report them still works (the report then says so).
+The `--test` of the MongoDB, MapReduce and Hive runners checks the 17 malformed test vectors are listed with the right record number and text (Pig has no `--test`). A pipeline that does not report them still works (the report then says so).
 
 ```sql
 SELECT record_no, batch_id, raw_line FROM malformed_records WHERE run_id = '<run_id>' ORDER BY record_no;
