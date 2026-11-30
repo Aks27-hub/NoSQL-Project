@@ -158,14 +158,41 @@ def validate_batch_stats(payload: dict) -> dict:
     errors: list[str] = []
     req = ("contract_version", "kind", "pipeline_name", "run_id", "batch_id",
            "record_count", "parsed_count", "malformed_count")
-    if not _check_keys(payload, req, "batch_stats", errors, optional=("batch_runtime_seconds",)):
+    if not _check_keys(payload, req, "batch_stats", errors,
+                       optional=("batch_runtime_seconds", "malformed_records")):
         raise ContractError(errors)
     out = _common_header(payload, errors)
     out["batch_id"] = _as_int(payload["batch_id"], "batch_id", errors, 1)
     out.update(_counts(payload, "batch_stats", errors))
     out["batch_runtime_seconds"] = _as_float(payload.get("batch_runtime_seconds"), "batch_runtime_seconds", errors, 0)
+    out["malformed_records"] = (None if "malformed_records" not in payload else
+                                _validate_malformed(payload["malformed_records"], out["malformed_count"], errors))
     if errors:
         raise ContractError(errors)
+    return out
+
+
+def _validate_malformed(rows: Any, malformed_count: int | None, errors: list[str]) -> list[dict]:
+    """Optional list of WHICH records were malformed: [{record_no, line}, ...].
+    Absent = the pipeline does not report them. Present = it must be complete."""
+    if not isinstance(rows, list):
+        errors.append("malformed_records: must be a list")
+        return []
+    out, seen = [], set()
+    for i, row in enumerate(rows):
+        w = f"malformed_records[{i}]"
+        if not _check_keys(row, ("record_no", "line"), w, errors):
+            continue
+        no = _as_int(row["record_no"], f"{w}.record_no", errors, 1)
+        if not isinstance(row["line"], str):
+            errors.append(f"{w}.line: must be a string")
+        if no in seen:
+            errors.append(f"{w}: duplicate record_no {no}")
+        seen.add(no)
+        out.append({"record_no": no, "line": row["line"]})
+    if malformed_count is not None and len(rows) != malformed_count:
+        errors.append(f"malformed_records: {len(rows)} listed but malformed_count is {malformed_count} "
+                      f"(the list must contain every malformed record of the batch)")
     return out
 
 

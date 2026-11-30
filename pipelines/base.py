@@ -58,9 +58,20 @@ class BatchInfo:
 
 
 @dataclasses.dataclass(frozen=True)
+class MalformedRecord:
+    """One record the engine could not parse."""
+    record_no: int           # 1-based position in the whole input (BatchInfo.first_record_no + line - 1)
+    line: str                # the record's text exactly as the engine read it (no trailing newline)
+
+
+@dataclasses.dataclass(frozen=True)
 class BatchCounts:
     parsed_count: int
     malformed_count: int
+    # Optional: WHICH records were malformed. None = the pipeline does not report them;
+    # () = it checked and there were none. If given, it must list every malformed record
+    # of the batch (len == malformed_count).
+    malformed_records: tuple[MalformedRecord, ...] | None = None
 
     @property
     def record_count(self) -> int:

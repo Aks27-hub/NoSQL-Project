@@ -15,6 +15,7 @@
 -- =====================================================================
 
 DROP VIEW  IF EXISTS v_run_summary;
+DROP TABLE IF EXISTS malformed_records;
 DROP TABLE IF EXISTS q3_hourly_errors;
 DROP TABLE IF EXISTS q2_top_resources;
 DROP TABLE IF EXISTS q1_daily_traffic;
@@ -55,9 +56,28 @@ CREATE TABLE batches (
     parsed_count            INTEGER       NOT NULL CHECK (parsed_count >= 0),
     malformed_count         INTEGER       NOT NULL CHECK (malformed_count >= 0),
     batch_runtime_seconds   NUMERIC(12,3) NULL CHECK (batch_runtime_seconds >= 0),
+    malformed_tracked       BOOLEAN       NOT NULL DEFAULT FALSE,  -- did the pipeline list WHICH records were malformed?
     executed_at             TIMESTAMP     NOT NULL DEFAULT CURRENT_TIMESTAMP,
     PRIMARY KEY (run_id, batch_id),
     CHECK (parsed_count + malformed_count = record_count)
+);
+
+-- ---------------------------------------------------------------------
+-- malformed_records: WHICH records could not be parsed, not just how many.
+-- record_no = position of the record in the whole input (1-based, counted
+-- across all input files in order), raw_line = its text as the engine read it.
+-- Written together with its batch row by save_batch_stats(); for a batch with
+-- malformed_tracked = TRUE there is exactly one row per malformed record.
+-- ---------------------------------------------------------------------
+CREATE TABLE malformed_records (
+    run_id          VARCHAR(64)  NOT NULL,
+    batch_id        INTEGER      NOT NULL,
+    pipeline_name   VARCHAR(16)  NOT NULL,
+    record_no       BIGINT       NOT NULL CHECK (record_no >= 1),
+    raw_line        TEXT         NOT NULL,
+    executed_at     TIMESTAMP    NOT NULL,
+    PRIMARY KEY (run_id, record_no),
+    FOREIGN KEY (run_id, batch_id) REFERENCES batches(run_id, batch_id) ON DELETE CASCADE
 );
 
 -- ---------------------------------------------------------------------

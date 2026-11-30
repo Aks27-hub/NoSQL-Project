@@ -134,6 +134,7 @@ def report_run(cur, run_id: str, max_rows: int | None, show_batches: bool) -> No
     print(table(["batch_id", "records", "parsed", "malformed", "seconds", "executed_at"], shown))
     if len(shown) < len(batches):
         print(f"  ... {len(batches) - len(shown)} batches not shown (use --batches)")
+    report_malformed(cur, run_id, s["total_malformed"], max_rows)
 
     for tbl, title, cols, order in QUERIES:
         meta = fetch(cur, f"SELECT pipeline_name, batch_id, executed_at, COUNT(*) OVER () FROM {tbl} "
@@ -155,6 +156,28 @@ def report_run(cur, run_id: str, max_rows: int | None, show_batches: bool) -> No
         print(table(cols, shown))
         if len(shown) < len(rows):
             print(f"  ... {len(rows) - len(shown)} more rows (use --rows all)")
+
+
+def report_malformed(cur, run_id: str, total_malformed: int, max_rows: int | None) -> None:
+    """WHICH records were malformed (table malformed_records), not only how many."""
+    print(f"\nMalformed records ({total_malformed}):")
+    if not total_malformed:
+        print("  none")
+        return
+    if fetch(cur, "SELECT to_regclass('malformed_records')")[0][0] is None:
+        print("  (this database has no malformed_records table: re-run schema/postgres_schema.sql)")
+        return
+    rows = fetch(cur, "SELECT record_no, batch_id, raw_line FROM malformed_records "
+                      "WHERE run_id = %s ORDER BY record_no", (run_id,))
+    if len(rows) != total_malformed:
+        print(f"  this pipeline lists {len(rows)} of the {total_malformed} malformed records "
+              f"(it does not report which records were malformed)")
+    shown = rows if max_rows is None else rows[:max_rows]
+    # repr() makes invisible characters (tabs, control bytes, trailing spaces) visible
+    print(table(["record_no", "batch_id", "raw line (as read)"],
+                [(no, b, repr(line)[:100]) for no, b, line in shown], right={0, 1}))
+    if len(shown) < len(rows):
+        print(f"  ... {len(rows) - len(shown)} more (use --rows all)")
 
 
 def report_list(cur) -> None:

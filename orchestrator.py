@@ -239,6 +239,10 @@ def _batch_payload(ctx: RunContext, batch_id: int, counts: BatchCounts, seconds:
         "parsed_count": counts.parsed_count,
         "malformed_count": counts.malformed_count,
         "batch_runtime_seconds": round(seconds, 3),
+        # optional: which records were malformed (only if the pipeline reports them)
+        **({"malformed_records": [{"record_no": m.record_no, "line": m.line}
+                                  for m in counts.malformed_records]}
+           if counts.malformed_records is not None else {}),
     }
 
 
@@ -312,6 +316,12 @@ def run(pipeline_name: str, input_files: list[str], batch_size: int, *, dry_run:
                     f"batch {batch.batch_id}: engine accounted for {counts.record_count} records "
                     f"(parsed {counts.parsed_count} + malformed {counts.malformed_count}) but the batch "
                     f"has {batch.record_count}. Every line must be either parsed or counted as malformed.")
+            last_no = batch.first_record_no + batch.record_count - 1
+            outside = [m.record_no for m in counts.malformed_records or ()
+                       if not batch.first_record_no <= m.record_no <= last_no]
+            if outside:
+                raise RunAborted(f"batch {batch.batch_id}: malformed record numbers {outside[:5]} are outside "
+                                 f"this batch (records {batch.first_record_no}..{last_no})")
             payload = _batch_payload(ctx, batch.batch_id, counts, secs)
             sink.save_batch_stats(payload)
             batch_rows.append(payload)

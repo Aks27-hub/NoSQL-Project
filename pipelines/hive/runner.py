@@ -4,6 +4,8 @@ Apache Hive pipeline (implements pipelines/base.py: PipelineRunner).
     ingest.hql    once per batch: an external RegexSerDe table over the raw batch
                   file parses it inside Hive, the parsed records go into this run's
                   ORC table (one partition per batch), the counts into a stats table
+    malformed.hql only for a batch with malformed records: which records they were
+                  (record number in the whole input + the line's text)
     finalize.hql  once per run: Q1, Q2, Q3 in HiveQL over every staged batch
 
 Python only starts Hive (beeline), hands it the untouched batch file and reads
@@ -13,7 +15,8 @@ Running Hive (one-time, from the repository root; Hive does not run natively on 
     docker run -d --name nasa-hive -p 10000:10000 -p 10002:10002 \\
         -e SERVICE_NAME=hiveserver2 -e SERVICE_OPTS=-Xmx4G \\
         -v "$PWD/work:/work" apache/hive:4.0.1
-    docker start nasa-hive        # later sessions; wait ~30 s for HiveServer2
+    later sessions: `docker rm -f nasa-hive`, then the same `docker run` (a restarted
+    container fails with "HiveServer2 running as process 7"; Hive keeps nothing between runs)
 The repository's work/ folder is mounted at /work so Hive can read the batch files
 and write its result files there. Run the orchestrator from the repository root.
 -Xmx4G: the image's default 1 GB heap runs out of memory in finalize on the full
@@ -55,7 +58,8 @@ _REPO = Path(__file__).resolve().parents[2]
 if str(_REPO) not in sys.path:  # allows `python pipelines/hive/runner.py --test`
     sys.path.insert(0, str(_REPO))
 
-from pipelines.base import BatchCounts, BatchInfo, FinalOutput, PipelineRunner, RunContext  # noqa: E402
+from pipelines.base import (BatchCounts, BatchInfo, FinalOutput, MalformedRecord,  # noqa: E402
+                            PipelineRunner, RunContext)
 
 HERE = Path(__file__).resolve().parent
 TRUE = ("1", "true", "yes", "on")
@@ -145,6 +149,7 @@ class HiveRunner(PipelineRunner):
         tag = re.sub(r"[^a-z0-9]+", "_", ctx.run_id.lower()).strip("_")
         self._tables = {"DB": db, "PARSED_TABLE": f"parsed_{tag}", "STATS_TABLE": f"stats_{tag}"}
         self._raw_prefix = f"raw_{tag}_b"
+        self._lines_prefix = f"lines_{tag}_b"
 
         self._line_regex = self._hive_literal("access_line.regex")
         self._request_regex = self._hive_literal("request.regex")
@@ -171,16 +176,34 @@ class HiveRunner(PipelineRunner):
         if len(rows) != 1:
             raise RuntimeError(f"batch {bid}: Hive stats must be exactly 1 row, got {len(rows)}")
         got_id, records, parsed, malformed = (int(x) for x in rows[0])
-        counts = BatchCounts(parsed_count=parsed, malformed_count=malformed)
-        if got_id != bid or records != counts.record_count:
+        if got_id != bid or records != parsed + malformed:
             raise RuntimeError(f"batch {bid}: inconsistent Hive stats {rows[0]}")
-        if counts.record_count != batch.record_count:
+        if records != batch.record_count:
             raise RuntimeError(
-                f"batch {bid}: Hive read {counts.record_count} records "
+                f"batch {bid}: Hive read {records} records "
                 f"(parsed {parsed} + malformed {malformed}) but the batch file has {batch.record_count} lines")
+
+        # which records were malformed: only asked for when there are any (no extra Hive job otherwise)
+        bad: tuple[MalformedRecord, ...] = ()
+        if malformed:
+            self._run_script("malformed.hql", f"malformed_{bid}", {
+                "RAW_TABLE": f"{self._raw_prefix}{bid}",
+                "LINES_TABLE": f"{self._lines_prefix}{bid}",
+                "INPUT_DIR": self._engine_uri(in_dir),
+                "BATCH_ID": str(bid),
+                "FIRST_RECORD_NO": str(batch.first_record_no),
+                "MALFORMED_OUT": str(self._engine_path(out_dir / "malformed")),
+            })
+            bad = tuple(sorted((MalformedRecord(int(no), base64.b64decode(b64 or "").decode("utf-8"))
+                                for no, b64 in self._read_rows(out_dir / "malformed")),
+                               key=lambda m: m.record_no))
+            if len(bad) != malformed:
+                raise RuntimeError(f"batch {bid}: Hive counted {malformed} malformed records "
+                                   f"but listed {len(bad)}")
+
         self._batches += 1
         shutil.rmtree(in_dir, ignore_errors=True)
-        return counts
+        return BatchCounts(parsed_count=parsed, malformed_count=malformed, malformed_records=bad)
 
     def finalize(self, ctx: RunContext) -> FinalOutput:
         """Timed: Q1/Q2/Q3 over everything ingested for ctx.run_id."""
@@ -226,8 +249,9 @@ class HiveRunner(PipelineRunner):
         if getattr(self, "_local", None) is None:
             return
         if ctx.options.get("keep_hive_tables", "").lower() not in TRUE:
-            drops = "\n".join(f"DROP TABLE IF EXISTS {self._raw_prefix}{i};"
-                              for i in range(1, self._batches + 2))  # +1: a batch that failed mid-way
+            drops = "\n".join(f"DROP TABLE IF EXISTS {prefix}{i};"
+                              for i in range(1, self._batches + 2)  # +1: a batch that failed mid-way
+                              for prefix in (self._raw_prefix, self._lines_prefix))
             try:
                 self._run_script(CLEANUP_SQL, "cleanup", {"RAW_DROPS": drops})
             except RuntimeError as e:
@@ -273,7 +297,8 @@ class HiveRunner(PipelineRunner):
                   "LINE_REGEX": self._line_regex, "REQUEST_REGEX": self._request_regex}
         for key, value in values.items():
             text = text.replace(f"__{key}__", value)
-        left = sorted(set(re.findall(r"__[A-Z_]+__", text)))
+        # stand-alone __NAME__ only: Hive's BLOCK__OFFSET__INSIDE__FILE is not a placeholder
+        left = sorted(set(re.findall(r"(?<![A-Za-z0-9])__[A-Z][A-Z_]*[A-Z]__(?![A-Za-z0-9])", text)))
         if left:
             raise RuntimeError(f"{script}: unfilled placeholders {left}")
         return text + "\n"
@@ -368,6 +393,18 @@ def _test_vectors(options: dict[str, str]) -> int:
         print(f"counts: parsed={counts.parsed_count} malformed={counts.malformed_count} "
               f"(expected parsed={len(vectors) - want_bad} malformed={want_bad})")
         failed += (counts.malformed_count != want_bad)
+
+        # WHICH records: record number (line i of the file = record i) and exact text
+        want_list = [(i + 1, v["line"]) for i, v in enumerate(vectors) if v["expected"] is None]
+        got_list = [(m.record_no, m.line) for m in counts.malformed_records]
+        if got_list != want_list:
+            failed += 1
+            for rec in sorted(set(want_list) - set(got_list)):
+                print(f"FAIL malformed record not reported: {rec}")
+            for rec in sorted(set(got_list) - set(want_list)):
+                print(f"FAIL wrongly reported as malformed : {rec}")
+        else:
+            print(f"malformed records: all {len(got_list)} reported with the right record number and text")
 
         # every parsed record, compared as a multiset (Hive does not keep line order)
         out = runner._local / "out" / "parsed_dump"

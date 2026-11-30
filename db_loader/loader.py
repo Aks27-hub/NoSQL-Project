@@ -101,16 +101,27 @@ def start_run(run_id: str, pipeline_name: str, batch_size: int, input_files: Ite
 
 def save_batch_stats(payload: dict) -> None:
     """Record one ingested batch. Only allowed while the run is RUNNING (i.e. before finalization).
-    Re-saving the same (run_id, batch_id) before finalization replaces it."""
+    Re-saving the same (run_id, batch_id) before finalization replaces it.
+    If the payload lists which records were malformed, they are stored in malformed_records
+    in the same transaction (the batch row and its malformed records are saved together)."""
     p = validate_batch_stats(payload)
+    now = _now()
     with _transaction() as cur:
         _check_run(cur, p["run_id"], p["pipeline_name"], ("RUNNING",))
+        # ON DELETE CASCADE also removes the batch's old malformed_records rows
         cur.execute("DELETE FROM batches WHERE run_id = %s AND batch_id = %s", (p["run_id"], p["batch_id"]))
         cur.execute(
             "INSERT INTO batches (run_id, batch_id, pipeline_name, record_count, parsed_count, malformed_count, "
-            "batch_runtime_seconds, executed_at) VALUES (%s, %s, %s, %s, %s, %s, %s, %s)",
+            "batch_runtime_seconds, malformed_tracked, executed_at) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)",
             (p["run_id"], p["batch_id"], p["pipeline_name"], p["record_count"], p["parsed_count"],
-             p["malformed_count"], p["batch_runtime_seconds"], _now()))
+             p["malformed_count"], p["batch_runtime_seconds"], p["malformed_records"] is not None, now))
+        if p["malformed_records"]:
+            # PostgreSQL TEXT cannot hold NUL characters: store them as U+FFFD
+            cur.executemany(
+                "INSERT INTO malformed_records (run_id, batch_id, pipeline_name, record_no, raw_line, executed_at) "
+                "VALUES (%s, %s, %s, %s, %s, %s)",
+                [(p["run_id"], p["batch_id"], p["pipeline_name"], m["record_no"],
+                  m["line"].replace("\x00", "�"), now) for m in p["malformed_records"]])
 
 
 def save_final_results(payload: dict) -> None:
