@@ -815,7 +815,7 @@ async function loadDatabase() {
     : c.data_type === "numeric" ? `numeric(${c.numeric_precision},${c.numeric_scale})`
     : c.data_type.replace("timestamp without time zone", "timestamp");
   const CT = { p: "PRIMARY KEY", f: "FOREIGN KEY", c: "CHECK", u: "UNIQUE" };
-  body.replaceChildren(
+  fill(body,
     el("div", { class: "db-cols" },
       el("div", {}, el("h3", {}, "Objects"), el("table", { class: "num db-objects" },
         el("thead", {}, el("tr", {}, el("th", {}, "Name"), el("th", {}, "Kind"), el("th", { class: "n" }, "Rows"))),
