@@ -120,6 +120,34 @@ SELECT record_no, batch_id, raw_line FROM malformed_records WHERE run_id = '<run
 
 On the full dataset there is exactly one: record 1,891,715 (`alyssa.p`, the truncated last line of Jul95).
 
+### Demo console (`ui/`) and `demo.py`
+
+**For the live demo and the video, follow [DEMO.md](DEMO.md)** and start with `python demo.py`:
+it asks who is presenting, checks the machine, then opens the console below or runs a guided
+check → run → report → comparison in the terminal.
+
+The console is a local web page. Every member runs it on their own machine:
+
+```bash
+# from a terminal in which your pipeline already works (JAVA_HOME, HADOOP_HOME, PIG_HOME,
+# Docker for Hive, MongoDB ...) and with the NASA_DB_* variables set:
+python ui/server.py          # opens http://127.0.0.1:8765
+```
+
+Pick your member at the top right; the left column lists your demo steps and ticks them off.
+
+| Tab | What it shows |
+|---|---|
+| Setup | what this machine has: Python, dataset, PostgreSQL, and each engine |
+| Correctness | the 51 test vectors through any pipeline(s), compared with `tools/reference.py` |
+| Run | starts `orchestrator.py` (pipeline, batch size, input, dry run); live batches, timer, Stop |
+| Results | the stored report of any run (the same data as `report.py`), charts, reference check |
+| Compare | latest run of every pipeline (runtime + identical-results check), or any two runs |
+| Database | tables, columns, constraints and row counts of the reporting database |
+
+Standard library only (plus psycopg2 from `requirements.txt`), no internet needed. It runs the
+same commands as the terminal and only reads the database; it never computes results itself.
+
 ### Reporting
 
 ```bash

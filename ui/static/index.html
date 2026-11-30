@@ -1,0 +1,184 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>NASA Log ETL · Demo Console</title>
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+
+<header class="masthead">
+  <div class="masthead-title">
+    <p class="kicker">NoSQL Systems · Group project</p>
+    <h1>NASA HTTP Logs, July–August 1995</h1>
+    <p class="sub">One ETL, four engines, one PostgreSQL report.</p>
+  </div>
+  <div class="presenter">
+    <label for="member">Presenting</label>
+    <select id="member">
+      <option value="1">Member 1 · MapReduce + Reporting</option>
+      <option value="2">Member 2 · Pig + Orchestrator</option>
+      <option value="3">Member 3 · Hive + Database &amp; Loader</option>
+      <option value="4">Member 4 · MongoDB + Equivalence</option>
+    </select>
+  </div>
+</header>
+
+<nav class="tabs" id="tabs">
+  <a href="#setup" data-tab="setup">Setup</a>
+  <a href="#check" data-tab="check">Correctness</a>
+  <a href="#run" data-tab="run">Run</a>
+  <a href="#results" data-tab="results">Results</a>
+  <a href="#compare" data-tab="compare">Compare</a>
+  <a href="#database" data-tab="database">Database</a>
+  <span class="tabs-status" id="job-indicator" hidden></span>
+</nav>
+
+<div class="layout">
+  <aside class="guide" id="guide">
+    <h2>Demo script</h2>
+    <p class="guide-role" id="guide-role"></p>
+    <ol id="guide-steps"></ol>
+    <button class="link" id="guide-reset" type="button">Clear ticks</button>
+  </aside>
+
+  <main>
+    <!-- ================================================================ SETUP -->
+    <section id="tab-setup" class="tab" hidden>
+      <div class="section-head">
+        <h2>Setup on this machine</h2>
+        <button id="env-refresh" type="button">Check again</button>
+      </div>
+      <p class="lede">What the tool can find from this terminal. The pipelines run with this server's
+        environment, so start <code>python ui/server.py</code> from a shell in which your engine works.</p>
+      <div id="env-body"><p class="muted">Checking…</p></div>
+    </section>
+
+    <!-- ================================================================ CHECK -->
+    <section id="tab-check" class="tab" hidden>
+      <div class="section-head"><h2>Correctness check</h2></div>
+      <p class="lede">The 51 lines of <code>common/test_vectors.json</code> (real log lines plus 18 broken ones)
+        go through the full pipeline — batching, parsing, Q1–Q3 — as a dry run with batch size
+        <span id="check-bs">20</span>. The output is then compared row by row with
+        <code>tools/reference.py</code>, the plain-Python implementation of the rules.</p>
+      <form id="check-form" class="form-row">
+        <fieldset>
+          <legend>Pipelines</legend>
+          <div class="checks" id="check-pipelines"></div>
+        </fieldset>
+        <div class="actions">
+          <button class="primary" type="submit" id="check-start">Run check</button>
+          <button type="button" class="stop" data-stop hidden>Stop</button>
+        </div>
+      </form>
+      <div id="check-verdicts" class="verdicts"></div>
+      <details class="log-wrap" id="check-log-wrap"><summary>Command output</summary><pre class="log" id="check-log"></pre></details>
+    </section>
+
+    <!-- ================================================================ RUN -->
+    <section id="tab-run" class="tab" hidden>
+      <div class="section-head"><h2>Run the ETL</h2></div>
+      <form id="run-form" class="run-form">
+        <fieldset class="pipeline-pick">
+          <legend>Pipeline</legend>
+          <div id="run-pipelines"></div>
+        </fieldset>
+        <fieldset>
+          <legend>Batch size</legend>
+          <input type="number" id="run-bs" min="1" step="1" value="100000" required>
+          <div class="presets" id="bs-presets">
+            <button type="button" data-bs="10000">10,000</button>
+            <button type="button" data-bs="100000">100,000</button>
+            <button type="button" data-bs="500000">500,000</button>
+          </div>
+        </fieldset>
+        <fieldset>
+          <legend>Input</legend>
+          <select id="run-input">
+            <option value="full">Full dataset — Jul95 + Aug95 (3,461,613 lines)</option>
+            <option value="jul">July only (1,891,715 lines)</option>
+            <option value="aug">August only (1,569,898 lines)</option>
+            <option value="vectors">51 test lines</option>
+          </select>
+          <label class="inline"><input type="checkbox" id="run-dry"> Dry run (do not store in PostgreSQL)</label>
+        </fieldset>
+        <fieldset>
+          <legend>Engine options <span class="muted">(optional, one <code>key=value</code> per line)</span></legend>
+          <textarea id="run-opts" rows="2" spellcheck="false" placeholder="e.g. pig_mode=local"></textarea>
+        </fieldset>
+        <div class="command"><span class="muted">Command</span> <code id="run-cmd"></code></div>
+        <div class="actions">
+          <button class="primary" type="submit" id="run-start">Start run</button>
+          <button type="button" class="stop" data-stop hidden>Stop</button>
+        </div>
+      </form>
+
+      <div id="run-live" class="live" hidden>
+        <div class="live-head">
+          <div><span class="phase" id="run-phase">Starting</span> <span class="muted" id="run-title"></span></div>
+          <div class="clock" id="run-clock">0.0 s</div>
+        </div>
+        <div class="progress"><div class="progress-bar" id="run-bar"></div></div>
+        <p class="progress-label" id="run-progress-label"></p>
+        <div id="run-outcome"></div>
+        <div class="split">
+          <div>
+            <h3>Batches</h3>
+            <div class="scroll short"><table class="num" id="run-batches">
+              <thead><tr><th>Batch ID</th><th>Records</th><th>Malformed</th><th>Seconds</th></tr></thead>
+              <tbody></tbody></table></div>
+          </div>
+          <div>
+            <h3>Output</h3>
+            <pre class="log" id="run-log"></pre>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ================================================================ RESULTS -->
+    <section id="tab-results" class="tab" hidden>
+      <div class="section-head">
+        <h2>Results</h2>
+        <div class="picker">
+          <label for="results-run">Run</label>
+          <select id="results-run"></select>
+          <button type="button" id="results-refresh">Reload</button>
+        </div>
+      </div>
+      <div id="results-body"><p class="muted">Loading runs…</p></div>
+    </section>
+
+    <!-- ================================================================ COMPARE -->
+    <section id="tab-compare" class="tab" hidden>
+      <div class="section-head">
+        <h2>Compare</h2>
+        <div class="segmented" id="compare-mode">
+          <button type="button" data-mode="latest" class="on">Latest run of each pipeline</button>
+          <button type="button" data-mode="pair">Two runs</button>
+        </div>
+      </div>
+      <div id="compare-pair-form" class="picker pair" hidden>
+        <label>Run A <select id="compare-a"></select></label>
+        <label>Run B <select id="compare-b"></select></label>
+        <button type="button" class="primary" id="compare-go">Compare</button>
+      </div>
+      <div id="compare-body"><p class="muted">Loading…</p></div>
+    </section>
+
+    <!-- ================================================================ DATABASE -->
+    <section id="tab-database" class="tab" hidden>
+      <div class="section-head">
+        <h2>Reporting database</h2>
+        <button type="button" id="db-refresh">Reload</button>
+      </div>
+      <div id="db-body"><p class="muted">Loading…</p></div>
+    </section>
+  </main>
+</div>
+
+<footer class="foot" id="foot"></footer>
+<script src="/static/app.js"></script>
+</body>
+</html>
